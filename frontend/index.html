@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Secret Santa, Sorted</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: #0f172a;
+      color: #f8fafc;
+      display: flex;
+      justify-content: center;
+    }
+    .container {
+      width: 100%;
+      max-width: 560px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    h1 { margin: 0; font-size: 1.6rem; color: #38bdf8; }
+    p.subtitle { margin: 4px 0 0; color: #94a3b8; font-size: 0.9rem; }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card h2 { margin: 0; font-size: 1.05rem; color: #e2e8f0; }
+    label { font-size: 0.85rem; color: #cbd5e1; }
+    input, textarea {
+      width: 100%;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid #475569;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 0.92rem;
+    }
+    button {
+      padding: 10px 14px;
+      border: none;
+      border-radius: 8px;
+      background: #38bdf8;
+      color: #0f172a;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #7dd3fc; }
+    button.danger { background: #f87171; }
+    button.danger:hover { background: #fca5a5; }
+    .status {
+      font-size: 0.88rem;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: #0f172a;
+      color: #a5f3fc;
+      display: none;
+    }
+    .status.error { color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div>
+      <h1>Secret Santa, Sorted</h1>
+      <p class="subtitle">Zero-leak draw with exclusions & instant dropout recovery</p>
+    </div>
+
+    <!-- 1. Create Draw -->
+    <div class="card">
+      <h2>1. Create Group & Run Draw</h2>
+      <label>Group ID</label>
+      <input id="groupId" value="winter-squad" />
+      <label>Participants (comma-separated)</label>
+      <input id="participants" value="Aarav, Bhavya, Chirag, Diya, Esha" />
+      <label>Exclusions (one per line, e.g. <code>Aarav: Bhavya</code>)</label>
+      <textarea id="exclusions" rows="3">Aarav: Bhavya
+Bhavya: Aarav</textarea>
+      <button onclick="runDraw()">Run Secret Santa Draw</button>
+      <div id="drawStatus" class="status"></div>
+    </div>
+
+    <!-- 2. Private Match Lookup -->
+    <div class="card">
+      <h2>2. Check Your Match (Private)</h2>
+      <label>Your Name</label>
+      <input id="lookupUser" placeholder="e.g. Aarav" />
+      <button onclick="checkMatch()">Reveal Only My Match</button>
+      <div id="matchStatus" class="status"></div>
+    </div>
+
+    <!-- 3. Late Dropout Recovery -->
+    <div class="card">
+      <h2>3. Handle a Late Dropout</h2>
+      <label>Who dropped out?</label>
+      <input id="dropoutUser" placeholder="e.g. Chirag" />
+      <button class="danger" onclick="triggerDropout()">Patch Draw Safely</button>
+      <div id="dropoutStatus" class="status"></div>
+    </div>
+  </div>
+
+  <script>
+    const API = "http://127.0.0.1:8000";
+
+    function show(id, text, isError = false) {
+      const el = document.getElementById(id);
+      el.style.display = "block";
+      el.className = isError ? "status error" : "status";
+      el.textContent = text;
+    }
+
+    async function runDraw() {
+      const group_id = document.getElementById("groupId").value.trim();
+      const participants = document.getElementById("participants").value
+        .split(",").map(s => s.trim()).filter(Boolean);
+
+      const exclusions = {};
+      const lines = document.getElementById("exclusions").value.split("\n");
+      for (const line of lines) {
+        const [giver, rest] = line.split(":");
+        if (giver && rest) {
+          exclusions[giver.trim()] = rest.split(",").map(s => s.trim()).filter(Boolean);
+        }
+      }
+
+      try {
+        const res = await fetch(`${API}/draw`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ group_id, participants, exclusions })
+        });
+        const data = await res.json();
+        if (!res.ok) return show("drawStatus", data.detail || "Error", true);
+        show("drawStatus", `Draw complete! ${data.count} valid assignments created (hidden).`);
+      } catch (err) {
+        show("drawStatus", "Could not reach API. Make sure uvicorn is running.", true);
+      }
+    }
+
+    async function checkMatch() {
+      const group_id = document.getElementById("groupId").value.trim();
+      const user = document.getElementById("lookupUser").value.trim();
+      if (!user) return show("matchStatus", "Enter a name first.", true);
+
+      try {
+        const res = await fetch(`${API}/match/${encodeURIComponent(group_id)}/${encodeURIComponent(user)}`);
+        const data = await res.json();
+        if (!res.ok) return show("matchStatus", data.detail || "Error", true);
+        show("matchStatus", `${data.giver}, you are Secret Santa for: ${data.receiver}`);
+      } catch (err) {
+        show("matchStatus", "Could not reach API.", true);
+      }
+    }
+
+    async function triggerDropout() {
+      const group_id = document.getElementById("groupId").value.trim();
+      const dropped_user = document.getElementById("dropoutUser").value.trim();
+      if (!dropped_user) return show("dropoutStatus", "Enter who dropped out.", true);
+
+      try {
+        const res = await fetch(`${API}/dropout`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ group_id, dropped_user })
+        });
+        const data = await res.json();
+        if (!res.ok) return show("dropoutStatus", data.detail || "Error", true);
+        show("dropoutStatus", `Patched! ${data.dropped_user} removed. ${data.remaining} active pairs without resetting unaffected friends.`);
+      } catch (err) {
+        show("dropoutStatus", "Could not reach API.", true);
+      }
+    }
+  </script>
+</body>
+</html>
